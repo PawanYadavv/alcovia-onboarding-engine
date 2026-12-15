@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Alcovia · Parent onboarding</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 460px; margin: 30px auto; padding: 0 16px; color: #1f2328; }
+  label { display: block; margin-top: 12px; font-weight: 600; }
+  input[type=text] { width: 100%; padding: 8px; box-sizing: border-box; }
+  button { margin-top: 16px; padding: 10px 18px; background: #1f2a44; color: #fff; border: 0; border-radius: 6px; }
+  .err { color: #b42318; } .ok { color: #1a7f37; }
+</style>
+</head>
+<body>
+<h2>Alcovia onboarding</h2>
+<div id="box">Loading…</div>
+<script>
+const token = location.pathname.split('/').pop();
+const box = document.getElementById('box');
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+fetch('/api/form/' + token).then(async r => {
+  const d = await r.json();
+  if (!r.ok) { box.innerHTML = `<p class="err">${esc(d.error)}</p>`; return; }
+  box.innerHTML = `<p>Hi ${esc(d.parent_name)}, a few details about <b>${esc(d.student_name)}</b>.</p>
+    <label>Student's mobile number (optional, we send the app link here too)</label><input type="text" id="student_phone" placeholder="+91…">
+    <label>School</label><input type="text" id="school">
+    <label>City</label><input type="text" id="city">
+    <label><input type="checkbox" id="consent"> I agree to Alcovia's terms and privacy policy</label>
+    <button onclick="submitForm()">Submit</button><p id="msg"></p>`;
+});
+
+async function submitForm() {
+  const v = id => document.getElementById(id).value.trim();
+  const r = await fetch('/api/form/' + token, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ student_phone: v('student_phone') || null, school: v('school'), city: v('city'), consent: document.getElementById('consent').checked }) });
+  const d = await r.json();
+  if (r.ok) box.innerHTML = '<p class="ok">Thank you! The app download link is on its way to your phone.</p>';
+  else document.getElementById('msg').innerHTML = `<span class="err">${esc(d.error || d.detail?.[0]?.msg)}</span>`;
+}
+</script>
+</body>
+</html>

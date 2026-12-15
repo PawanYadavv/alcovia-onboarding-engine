@@ -1,0 +1,34 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: alcovia
+      POSTGRES_PASSWORD: alcovia
+      POSTGRES_DB: alcovia
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U alcovia"]
+      interval: 2s
+      retries: 20
+
+  api:
+    build: .
+    ports: ["${APP_PORT:-8080}:8000"]
+    environment: &env
+      DATABASE_URL: postgresql://alcovia:alcovia@db:5432/alcovia
+      BASE_URL: ${BASE_URL:-http://localhost:8080}
+      RAZORPAY_WEBHOOK_SECRET: ${RAZORPAY_WEBHOOK_SECRET:-dev_webhook_secret}
+      ADMIN_USER: ${ADMIN_USER:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin}
+    depends_on: { db: { condition: service_healthy } }
+    restart: unless-stopped
+
+  worker:
+    build: .
+    command: python -m app.worker
+    environment: *env
+    depends_on: { db: { condition: service_healthy } }
+    restart: unless-stopped
+
+volumes:
+  pgdata:

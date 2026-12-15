@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Alcovia app (simulated)</title>
+<style>
+  body { font-family: system-ui, sans-serif; background: #eef1f6; }
+  .phone { max-width: 360px; margin: 30px auto; background: #fff; border-radius: 24px; padding: 24px; box-shadow: 0 4px 20px #0002; min-height: 480px; }
+  button { display: block; width: 100%; margin: 8px 0; padding: 12px; border-radius: 10px; border: 1px solid #ccd; background: #f7f8fb; font-size: 15px; cursor: pointer; }
+  button.main { background: #1f2a44; color: #fff; border: 0; }
+  .muted { color: #667; font-size: 13px; } .err { color: #b42318; }
+  .card { background: #f3f6ff; padding: 10px; border-radius: 10px; margin: 6px 0; }
+</style>
+</head>
+<body>
+<div class="phone" id="screen">Loading…</div>
+<script>
+// Simulates the real APK. In production, login = OTP on phone, and the app calls our backend on first login.
+const token = location.hash.slice(1);
+const screen = document.getElementById('screen');
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+async function call(path, extra = {}) {
+  const r = await fetch('/api/app/' + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token, ...extra }) });
+  const d = await r.json();
+  if (!r.ok) { screen.innerHTML = `<p class="err">${esc(d.error)}</p>`; return null; }
+  return d;
+}
+
+function show(s) {
+  if (!s) return;
+  if (!s.logged_in) {
+    screen.innerHTML = `<h3>Alcovia</h3><p class="muted">APK downloaded and installed (simulated).</p>
+      <button class="main" onclick="call('login').then(show)">Log in with OTP</button>`;
+  } else if (s.question) {
+    screen.innerHTML = `<p class="muted">Hi ${esc(s.student_name)} · question ${s.answered + 1}</p><h3>${esc(s.question.text)}</h3>
+      ${s.question.options.map(o => `<button onclick="answer('${s.question.key}','${o.value}')">${esc(o.label)}</button>`).join('')}`;
+  } else {
+    screen.innerHTML = `<h3>Welcome, ${esc(s.student_name)} 🎉</h3><p class="muted">Made for you:</p>
+      ${s.content.map(c => `<div class="card">${esc(c.title)}</div>`).join('')}
+      <hr><p>Today's study log: <b>${s.logged_today ? 'submitted ✅' : 'not submitted'}</b></p>
+      ${s.logged_today ? '' : `<button class="main" onclick="call('log').then(show)">Submit today's study log</button>`}`;
+  }
+}
+const answer = (key, value) => call('answer', { key, value }).then(show);
+call('state').then(show);
+</script>
+</body>
+</html>

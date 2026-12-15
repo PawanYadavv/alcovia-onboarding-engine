@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Alcovia Admin</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0; background: #f6f7f9; color: #1f2328; font-size: 14px; }
+  header { background: #1f2a44; color: #fff; padding: 10px 16px; display: flex; gap: 16px; align-items: center; flex-wrap: wrap; }
+  header h1 { font-size: 16px; margin: 0; }
+  header .clock { margin-left: auto; display: flex; gap: 6px; align-items: center; }
+  nav { display: flex; gap: 4px; padding: 8px 16px 0; }
+  nav button { border: 1px solid #ccd; border-bottom: none; background: #e9ecf2; padding: 6px 14px; cursor: pointer; border-radius: 6px 6px 0 0; }
+  nav button.on { background: #fff; font-weight: 600; }
+  main { background: #fff; margin: 0 16px 16px; padding: 16px; border: 1px solid #ccd; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #eee; vertical-align: top; }
+  th { background: #fafbfc; font-weight: 600; }
+  tr.click { cursor: pointer; } tr.click:hover { background: #f3f6ff; }
+  .pill { padding: 2px 8px; border-radius: 10px; font-size: 12px; background: #eef; white-space: nowrap; }
+  .sent { background: #dcf5e3; } .failed { background: #fde2e2; } .queued { background: #fff3cd; }
+  .warn { color: #b42318; font-weight: 600; }
+  button { cursor: pointer; padding: 5px 10px; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  fieldset { border: 1px solid #dde; padding: 10px; } input { margin: 3px 0; padding: 4px; width: 95%; }
+  textarea { width: 100%; font-family: monospace; font-size: 12px; }
+  .muted { color: #667; font-size: 12px; } .err { color: #b42318; } .ok { color: #1a7f37; }
+  h3 { margin: 18px 0 6px; }
+  .metrics { background: #f3f6ff; padding: 8px 10px; border-radius: 6px; font-size: 13px; line-height: 1.6; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Alcovia · Onboarding Engine</h1>
+  <div class="clock">
+    <span>Now (IST): <b id="now"></b></span>
+    <span class="muted" style="color:#ccd">Fast-forward:</span>
+    <button onclick="ff(60)">+1h</button><button onclick="ff(240)">+4h</button>
+    <button onclick="ff(720)">+12h</button><button onclick="ff(1440)">+1 day</button>
+    <button onclick="ffNext()" title="Jump to the next scheduled job">Next job ⏭</button>
+  </div>
+</header>
+<nav id="tabs"></nav>
+<main id="view"></main>
+
+<script>
+const TABS = { pipeline: 'Pipeline', attention: 'Needs attention', outbox: 'Outbox', new: 'Add student', settings: 'Settings' };
+let tab = 'pipeline', openStudent = null;
+
+const ist = t => t ? new Date(t).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false }) : '';
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const ago = (t, now) => { const m = Math.round((new Date(now) - new Date(t)) / 60000); return m < 60 ? m + 'm' : m < 1440 ? Math.floor(m / 60) + 'h ' + (m % 60) + 'm' : Math.floor(m / 1440) + 'd ' + Math.floor(m % 1440 / 60) + 'h'; };
+
+async function api(path, opts = {}) {
+  const r = await fetch('/api/admin' + path, { headers: { 'Content-Type': 'application/json' }, ...opts });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || data.detail?.[0]?.msg || JSON.stringify(data));
+  return data;
+}
+
+function renderTabs() {
+  document.getElementById('tabs').innerHTML = Object.entries(TABS).map(([k, v]) =>
+    `<button class="${k === tab ? 'on' : ''}" onclick="go('${k}')">${v}</button>`).join('');
+}
+function go(t) { tab = t; openStudent = null; render(); }
+
+async function render() {
+  renderTabs();
+  const c = await api('/clock'); document.getElementById('now').textContent = ist(c.now);
+  const v = document.getElementById('view');
+  try {
+    if (openStudent) v.innerHTML = await viewStudent(openStudent);
+    else v.innerHTML = await ({ pipeline: viewPipeline, attention: viewAttention, outbox: viewOutbox, new: viewNew, settings: viewSettings }[tab])();
+  } catch (e) { v.innerHTML = `<p class="err">${esc(e.message)}</p>`; }
+}
+
+async function viewPipeline() {
+  const [{ now, students }, m] = await Promise.all([api('/students'), api('/metrics')]);
+  const counts = {}; students.forEach(s => counts[s.stage] = (counts[s.stage] || 0) + 1);
+  const pct = (a, b) => b ? Math.round(100 * a / b) + '%' : '-';
+  const hrs = h => h == null ? '-' : h.toFixed(1) + 'h';
+  return `<div class="metrics">
+    <b>Funnel</b> started ${m.started} → form ${m.form_done} (${pct(m.form_done, m.started)}) → first login ${m.logged_in} (${pct(m.logged_in, m.started)}) → onboarded ${m.onboarded} (${pct(m.onboarded, m.started)})
+    · <b>Median time</b> to form ${hrs(m.median_hours_to_form)}, to onboarded ${hrs(m.median_hours_to_onboarded)}
+    · <b>Messages</b> ${m.sent} sent, <span class="${m.failed ? 'warn' : ''}">${m.failed} failed</span> (${m.saved_by_fallback} saved by fallback), ${m.queued} waiting
+    · <b>Escalated now</b> ${m.escalated_now}</div>
+  <p>${Object.entries(counts).map(([k, n]) => `<span class="pill">${k}: ${n}</span>`).join(' ') || 'No students yet. Use "Add student".'}</p>
+  <table><tr><th>#</th><th>Student</th><th>Parent</th><th>CRO</th><th>Stage</th><th>In stage for</th><th>Reminders</th><th>Next reminder</th><th>Flags</th></tr>
+  ${students.map(s => `<tr class="click" onclick="openS(${s.id})">
+    <td>${s.id}</td><td>${esc(s.name)}<div class="muted">${s.source}</div></td><td>${esc(s.parent_name)}<div class="muted">${esc(s.parent_phone)}</div></td>
+    <td>${esc(s.cro_id)}</td><td><span class="pill">${s.stage}</span></td><td>${ago(s.stage_entered_at, now)}</td>
+    <td>${s.reminders_sent}</td><td>${ist(s.next_reminder_at)}</td>
+    <td>${s.escalated ? '<span class="warn">ESCALATED</span> ' : ''}${s.paused ? '<b>PAUSED</b> ' : ''}${s.failed_msgs > 0 ? `<span class="warn">${s.failed_msgs} failed msg</span> ` : ''}${s.app_link_clicked_at && !s.first_login_at ? '<span class="muted">clicked APK link</span>' : ''}</td></tr>`).join('')}
+  </table>`;
+}
+
+function openS(id) { openStudent = id; render(); }
+
+async function viewStudent(id) {
+  const d = await api('/students/' + id), s = d.student;
+  return `<button onclick="openStudent=null;render()">← Back</button>
+  <h2>${esc(s.name)} <span class="pill">${s.stage}</span> ${s.paused ? '<b>PAUSED</b>' : ''} ${s.escalated ? '<span class="warn">ESCALATED</span>' : ''}</h2>
+  <p>Parent: ${esc(s.parent_name)} · ${esc(s.parent_phone)} · ${esc(s.parent_email || '-')} · Student phone: ${esc(s.student_phone || '-')} · CRO: ${esc(s.cro_id)}</p>
+  <p>
+    ${s.paused ? `<button onclick="act(${id},'resume')">Resume automation</button>` : `<button onclick="act(${id},'pause')">Pause automation</button>`}
+    <button onclick="if(confirm('Send the current step again (manual override)?')) act(${id},'resend')">Resend current step</button>
+  </p>
+  <p class="muted">APK link clicked: ${ist(s.app_link_clicked_at) || '-'} · First login: ${ist(s.first_login_at) || '-'} · Answers: ${esc(JSON.stringify(s.answers))}</p>
+  <h3>Stage history</h3>
+  <table><tr><th>When</th><th>From</th><th>To</th><th>Why</th></tr>${d.history.map(h => `<tr><td>${ist(h.at)}</td><td>${h.from_stage || '-'}</td><td>${h.to_stage}</td><td>${esc(h.reason)}</td></tr>`).join('')}</table>
+  <h3>Notification history</h3>
+  <table><tr><th>#</th><th>To</th><th>Channel</th><th>Template</th><th>Status</th><th>Due</th><th>Sent</th><th>Tries</th><th>Error</th></tr>
+  ${d.notifications.map(n => `<tr title="${esc(n.body)}"><td>${n.id}</td><td>${n.recipient}<div class="muted">${esc(n.address)}</div></td><td>${n.channel}${n.fallback_of ? `<div class="muted">fallback of #${n.fallback_of}</div>` : ''}</td>
+    <td>${n.template}${n.manual ? ' <b>(manual)</b>' : ''}</td><td><span class="pill ${n.status}">${n.status}</span></td>
+    <td>${ist(n.scheduled_for)}</td><td>${ist(n.sent_at)}</td><td>${n.attempts}</td><td class="err">${esc(n.last_error || '')}</td></tr>`).join('')}</table>
+  <h3>Scheduled jobs</h3>
+  <table><tr><th>Type</th><th>Run at</th><th>Status</th><th>Note</th></tr>${d.jobs.map(j => `<tr><td>${j.type} ${j.payload.n ? '#' + j.payload.n : ''}</td><td>${ist(j.run_at)}</td><td>${j.status}</td><td>${esc(j.note || '')}</td></tr>`).join('')}</table>`;
+}
+
+async function act(id, what) { try { await api(`/students/${id}/${what}`, { method: 'POST' }); } catch (e) { alert(e.message); } render(); }
+
+async function viewAttention() {
+  const { items, stuck, overdue_jobs } = await api('/attention');
+  return `${overdue_jobs.n ? `<p class="warn" style="background:#fde2e2;padding:10px">⚠ ${overdue_jobs.n} scheduled jobs are overdue (oldest due ${ist(overdue_jobs.oldest)}). The worker may be down. Check: docker compose ps</p>` : ''}
+  <h3>Problems (${items.length})</h3>
+  <table><tr><th>When</th><th>Student</th><th>Kind</th><th>What happened</th><th></th></tr>
+  ${items.map(a => `<tr><td>${ist(a.created_at)}</td><td><a href="#" onclick="openS(${a.student_id});return false">${esc(a.name)}</a></td>
+    <td><span class="pill failed">${a.kind}</span></td><td>${esc(a.message)}</td><td><button onclick="resolveA(${a.id})">Mark resolved</button></td></tr>`).join('') || '<tr><td colspan=5>Nothing 🎉</td></tr>'}</table>
+  <h3>Stuck students (${stuck.length})</h3>
+  <table><tr><th>Student</th><th>Stage</th><th>Since</th></tr>
+  ${stuck.map(s => `<tr class="click" onclick="openS(${s.student_id})"><td>${esc(s.name)}</td><td>${s.stage}</td><td>${ist(s.stage_entered_at)}</td></tr>`).join('') || '<tr><td colspan=3>None</td></tr>'}</table>`;
+}
+async function resolveA(id) { await api(`/attention/${id}/resolve`, { method: 'POST' }); render(); }
+
+async function viewOutbox() {
+  const rows = await api('/outbox');
+  return `<p class="muted">What the (mock) providers actually sent. Links here are clickable so you can play the parent/student.</p>
+  <table><tr><th>Sent (IST)</th><th>Channel</th><th>To</th><th>Message</th></tr>
+  ${rows.map(o => `<tr><td>${ist(o.at)}</td><td>${o.channel}</td><td>${esc(o.address)}</td>
+    <td>${esc(o.body).replace(/(https?:\/\/\S+)/g, '<a href="$1" target="_blank">$1</a>')}</td></tr>`).join('')}</table>`;
+}
+
+function viewNew() {
+  const form = (id, title) => `<fieldset><legend><b>${title}</b></legend>
+    <input id="${id}_name" placeholder="Student name" value="Riya Sharma">
+    <input id="${id}_parent_name" placeholder="Parent name" value="Meena Sharma">
+    <input id="${id}_parent_phone" placeholder="Parent phone" value="+919876543210">
+    <input id="${id}_parent_email" placeholder="Parent email" value="meena@example.com">
+    <input id="${id}_student_phone" placeholder="Student phone (optional)">
+    ${id === 'pay' ? '<label><input type="checkbox" id="pay_twice" style="width:auto"> Send webhook twice (duplicate test)</label><br>' : ''}
+    <button onclick="${id === 'pay' ? 'pay()' : 'trial()'}">${id === 'pay' ? 'Simulate Razorpay payment' : 'Grant trial'}</button>
+    <p id="${id}_out"></p></fieldset>`;
+  window.trialKey = crypto.randomUUID();   // one key per form -> double click is harmless
+  return `<div class="grid">${form('pay', 'Payment (Razorpay webhook)')}${form('trial', 'Free trial (admin)')}</div>
+  <p class="muted">Demo tricks: phone ending <b>000</b> = invalid number · ending <b>111</b> = not on WhatsApp (falls back to SMS) · email with <b>bounce</b> = bounced.</p>`;
+}
+function read(id) {
+  const v = k => document.getElementById(`${id}_${k}`).value.trim() || null;
+  return { name: v('name'), parent_name: v('parent_name'), parent_phone: v('parent_phone'), parent_email: v('parent_email'), student_phone: v('student_phone') };
+}
+async function pay() {
+  const out = document.getElementById('pay_out');
+  try { const r = await api('/simulate-payment', { method: 'POST', body: JSON.stringify({ ...read('pay'), send_twice: document.getElementById('pay_twice').checked }) });
+    out.innerHTML = `<span class="ok">${r.payment_id}: ${r.results.map(x => x.status).join(', ')}</span>`; } catch (e) { out.innerHTML = `<span class="err">${esc(e.message)}</span>`; }
+}
+async function trial() {
+  const out = document.getElementById('trial_out');
+  try { const r = await api('/trial?idempotency_key=' + trialKey, { method: 'POST', body: JSON.stringify(read('trial')) });
+    out.innerHTML = `<span class="ok">${r.status} (student #${r.student_id})</span>`;
+    window.trialKey = crypto.randomUUID();   // request finished: the NEXT trial is a new event
+  } catch (e) { out.innerHTML = `<span class="err">${esc(e.message)}</span>`; }
+}
+
+// ---------- Settings: simple fields for ops, JSON only for the advanced bits ----------
+let S = {};   // current settings, loaded from the server
+const field = (id, label, value, type = 'number', extra = '') =>
+  `<label class="row"><span>${label}</span><input id="${id}" type="${type}" value="${esc(value)}" ${extra}></label>`;
+const val = id => document.getElementById(id).value;
+const numv = id => Number(val(id));
+
+async function viewSettings() {
+  S = await api('/settings');
+  const w = S.send_window, r = S.retry, d = S.daily_log;
+  return `<style>.row{display:flex;gap:10px;align-items:center;margin:4px 0}.row span{width:330px}.row input{width:160px}
+    .box{border:1px solid #dde;padding:12px;margin-bottom:16px;border-radius:6px}</style>
+  <p class="muted">Changes apply immediately to new reminders and messages. No deploy needed. Bad values are rejected.</p>
+
+  <div class="box"><h3>Reminders &amp; escalation</h3>
+    ${field('f_interval', 'Send a reminder every (hours)', S.reminder_interval_hours, 'number', 'step="0.5" min="0.5"')}
+    ${field('f_max', 'Max reminders, then escalate to CRO', S.max_reminders, 'number', 'min="0" max="10"')}
+    ${field('f_expiry', 'Links expire after (hours)', S.link_expiry_hours)}
+    ${field('f_stuck', 'Show student as "stuck" after (hours)', S.stuck_after_hours)}
+    <button onclick="saveMany({reminder_interval_hours: numv('f_interval'), max_reminders: numv('f_max'), link_expiry_hours: numv('f_expiry'), stuck_after_hours: numv('f_stuck')}, 'm1')">Save</button> <span id="m1"></span></div>
+
+  <div class="box"><h3>Quiet hours</h3>
+    ${field('f_start', 'Send messages only from', w.start, 'time')}
+    ${field('f_end', '…until', w.end, 'time')}
+    ${field('f_tz', 'Timezone', w.timezone, 'text')}
+    <p class="muted">Anything due outside this window waits for the next start time. It is never skipped.</p>
+    <button onclick="saveMany({send_window: {start: val('f_start'), end: val('f_end'), timezone: val('f_tz')}}, 'm2')">Save</button> <span id="m2"></span></div>
+
+  <div class="box"><h3>Failed messages</h3>
+    ${field('f_attempts', 'Retry a failed send up to (times)', r.max_attempts)}
+    ${field('f_backoff', 'Wait between retries (minutes, comma separated)', r.backoff_minutes.join(', '), 'text')}
+    ${field('f_fail', 'DEMO: random provider failure rate (0 to 1)', S.simulate.transient_failure_rate, 'number', 'step="0.1" min="0" max="1"')}
+    <button onclick="saveMany({retry: {max_attempts: numv('f_attempts'), backoff_minutes: val('f_backoff').split(',').map(Number)}, simulate: {transient_failure_rate: numv('f_fail')}}, 'm3')">Save</button> <span id="m3"></span></div>
+
+  <div class="box"><h3>Daily study log (after onboarding)</h3>
+    ${field('f_check', 'Check for the log every day at', d.check_time, 'time')}
+    ${field('f_parent', 'Tell the parent after (missed days in a row)', d.parent_after_misses)}
+    ${field('f_cro', 'Alert the CRO after (missed days in a row)', d.cro_after_misses)}
+    <button onclick="saveMany({daily_log: {check_time: val('f_check'), parent_after_misses: numv('f_parent'), cro_after_misses: numv('f_cro')}}, 'm4')">Save</button> <span id="m4"></span></div>
+
+  <div class="box"><h3>CROs</h3><p class="muted">New students go to the CRO with the fewest active students.</p>
+    <table id="cros"><tr><th>ID</th><th>Name</th><th>Phone</th><th>Email</th></tr>
+    ${S.cros.map(croRow).join('')}</table>
+    <button onclick="document.getElementById('cros').insertAdjacentHTML('beforeend', croRow({}))">+ Add CRO</button>
+    <button onclick="saveMany({cros: readCros()}, 'm5')">Save</button> <span id="m5"></span></div>
+
+  <div class="box"><h3>Message templates</h3>
+    <p class="muted">Placeholders: {student_name} {parent_name} {parent_phone} {link} {n} (reminder number) {stage} {expiry_hours}</p>
+    ${Object.entries(S.templates).map(([k, t]) => `<label><b>${k}</b><textarea id="t_${k}" rows="2">${esc(t)}</textarea></label>`).join('')}
+    <button onclick="saveMany({templates: Object.fromEntries(Object.keys(S.templates).map(k => [k, val('t_' + k)]))}, 'm6')">Save</button> <span id="m6"></span></div>
+
+  <div class="box"><h3>Onboarding questions</h3>
+    <p class="muted">How the app decides. A question with a rule is shown only when the rule matches an earlier answer.</p>
+    <ol>${S.question_tree.questions.map(q => `<li>${esc(q.text)} <span class="muted">[${q.options.map(o => o.value).join(' / ')}]</span>
+      ${(q.show_if || []).length ? `<i class="muted">→ only if ${q.show_if.map(r => `${r.q} is ${r.in.join(' or ')}`).join(' and ')}</i>` : ''}</li>`).join('')}</ol>
+    <details><summary>Edit questions (JSON, validated before saving)</summary>
+      <textarea id="t_tree" rows="20">${esc(JSON.stringify(S.question_tree, null, 2))}</textarea>
+      <button onclick="saveJson('question_tree', 't_tree', 'm7')">Save questions</button> <span id="m7"></span></details></div>
+
+  <div class="box"><details><summary><b>Advanced: channels and fallback order</b></summary>
+    <p class="muted">Each inner list is tried in order. Example: ["whatsapp", "sms"] = WhatsApp first, SMS if it fails.</p>
+    <textarea id="t_routes" rows="8">${esc(JSON.stringify(S.routes, null, 2))}</textarea>
+    <button onclick="saveJson('routes', 't_routes', 'm8')">Save</button> <span id="m8"></span></details></div>`;
+}
+
+const croRow = c => `<tr class="cro"><td><input value="${esc(c.id || '')}"></td><td><input value="${esc(c.name || '')}"></td>
+  <td><input value="${esc(c.phone || '')}"></td><td><input value="${esc(c.email || '')}"></td></tr>`;
+const readCros = () => [...document.querySelectorAll('#cros tr.cro')].map(tr => {
+  const [id, name, phone, email] = [...tr.querySelectorAll('input')].map(i => i.value.trim());
+  return { id, name, phone, email };
+}).filter(c => c.id);
+
+// Save several settings; stop at the first one the server rejects and show why.
+async function saveMany(values, msgId) {
+  const msg = document.getElementById(msgId);
+  try {
+    for (const [k, v] of Object.entries(values)) await api('/settings/' + k, { method: 'PUT', body: JSON.stringify(v) });
+    msg.innerHTML = '<span class="ok">Saved ✔</span>';
+  } catch (e) { msg.innerHTML = `<span class="err">${esc(e.message)}</span>`; }
+}
+async function saveJson(key, textId, msgId) {
+  let v;
+  try { v = JSON.parse(val(textId)); } catch (e) { document.getElementById(msgId).innerHTML = `<span class="err">Not valid JSON: ${esc(e.message)}</span>`; return; }
+  await saveMany({ [key]: v }, msgId);
+}
+
+async function ff(minutes) {
+  const r = await api('/clock/advance', { method: 'POST', body: JSON.stringify({ minutes }) });
+  console.log('jobs run', r.jobs_run); render();
+}
+async function ffNext() {
+  const c = await api('/clock');
+  if (!c.next_job_at) return alert('No scheduled jobs');
+  ff(Math.max(1, Math.ceil((new Date(c.next_job_at) - new Date(c.now)) / 60000)));
+}
+
+render();
+setInterval(() => { if (tab !== 'settings' && tab !== 'new') render(); }, 5000);
+</script>
+</body>
+</html>
